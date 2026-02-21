@@ -1,0 +1,97 @@
+global:
+  catalog: vdm_classic_hkbucz_catalog
+  schema: claims_approval_agent_hackathon
+  workspace_url: fe-vm-vdm-classic-hkbucz.cloud.databricks.com
+  databricks_pat:
+    secret_scope_name: doan
+    secret_key_name: db-pat-token
+  mlflow_experiment_name: claims_agent_hackathon
+
+ingestion:
+  input_volume: claims_docs
+  loan_limits_dir: loan_limits
+  loan_limits_png_dir: loan_limits_png
+  production_documentation_dir: product_documentation
+  product_documentation_ingestion:
+    raw_output_table: product_docs_parsed_raw
+    elements_table: product_docs_elements
+    output_table: product_docs_pages
+  loan_limits_extraction:
+    llm_endpoint: databricks-claude-sonnet-4-5
+    extraction_prompt: |
+      You are an expert mortgage loan analyst. Analyze this loan limits table image and extract ALL loan limit information from ALL tables on the page.
+
+      For each row in each table, extract the following fields:
+      - year: The year the loan limit applies to (integer)
+      - agency: The agency name (e.g., "Fannie Mae", "Freddie Mac", "FHA", "VA")
+      - number_units: Number of units (1, 2, 3, or 4)
+      - region: The geographic region or area type (e.g., "Continental US", "Alaska", "Hawaii", "High-Cost Area")
+      - loan_category: The loan category (e.g., "Conforming", "High-Balance", "Super Conforming")
+      - max_loan_amount: Maximum loan amount as a number (no currency symbols or commas)
+      - floor_loan_amount: Floor/minimum loan amount as a number (use 0 if not applicable)
+
+      Extract every row from every table on the page. If information for a field is not explicitly shown, infer it from table headers, titles, or context.
+    raw_output_table: loan_limits_extracted_raw
+    output_table: loan_limits
+  genie_space:
+    name: Loan Limits Explorer
+    description: |
+      AI-powered exploration of mortgage loan limits data. The data includes loan limits from various agencies (Fannie Mae, Freddie Mac, FHA, VA) across different regions and property types.
+    sample_questions:
+      - What are the current conforming loan limits by number of units?
+      - Show me all loan limits for high-cost areas
+      - Compare max loan amounts between different agencies
+      - What is the floor loan amount for FHA loans?
+      - List all loan limits for 2024 by region
+    table_instructions: |
+      The loan_limits table contains mortgage loan limit data extracted from official agency documents.
+
+      Column descriptions:
+      - source_pdf: The source PDF document the data was extracted from
+      - page_number: Page number in the source document
+      - year: The year the loan limit applies to
+      - agency: The mortgage agency (e.g., Fannie Mae, Freddie Mac, FHA, VA)
+      - number_units: Number of units in the property (1, 2, 3, or 4)
+      - region: Geographic region or area type (e.g., Continental US, Alaska, Hawaii, High-Cost Area)
+      - loan_category: Category of the loan (e.g., Conforming, High-Balance, Super Conforming)
+      - max_loan_amount: Maximum loan amount allowed
+      - floor_loan_amount: Minimum/floor loan amount (0 if not applicable)
+      - extracted_at: Timestamp when the data was extracted
+
+      When answering questions:
+      - Use max_loan_amount for questions about loan limits or maximum amounts
+      - Filter by agency when users mention specific agencies like Fannie Mae or FHA
+      - Filter by number_units when users mention property types (single-family = 1 unit, duplex = 2 units, etc.)
+      - Filter by region for geographic questions
+      - Use loan_category to distinguish between conforming and high-balance limits
+    table_description: Mortgage loan limits data extracted from official agency documents.
+    # Column configs must be sorted alphabetically by column_name
+    column_configs:
+      - column_name: agency
+        description: Mortgage agency (Fannie Mae, Freddie Mac, FHA, VA)
+      - column_name: extracted_at
+        description: Timestamp when data was extracted
+      - column_name: floor_loan_amount
+        description: Floor/minimum loan amount
+      - column_name: loan_category
+        description: Loan category (Conforming, High-Balance, etc.)
+      - column_name: max_loan_amount
+        description: Maximum loan amount allowed
+      - column_name: number_units
+        description: Number of units in property (1-4)
+      - column_name: page_number
+        description: Page number in source document
+      - column_name: region
+        description: Geographic region or area type
+      - column_name: source_pdf
+        description: Source PDF document name
+      - column_name: year
+        description: Year the loan limit applies to
+
+vector_search:
+  endpoint_name: loan_automation_vs_endpoint
+  index_name: product_docs_pages_index
+  primary_key: page_id
+  embedding_source_column: page_content
+  embedding_model_endpoint: databricks-gte-large-en
+  pipeline_type: TRIGGERED

@@ -1,0 +1,11 @@
+global:
+  catalog: vdm_classic_hkbucz_catalog # TODO: add catalog
+  schema: claims_approval_agent_hackathon # TODO: add schema
+  workspace_url: fe-vm-vdm-classic-hkbucz.cloud.databricks.com # TODO: add workspace url
+  databricks_pat:
+    secret_scope_name: doan # TODO: add secret scope name
+    secret_key_name: db-pat-token # TODO: add secret key name
+  mlflow_experiment_name: claims_agent_hackathon # TODO: add mlflow experiment name
+  input_volume: claims_docs
+  production_documentation_dir: product_documentation
+  loan_limit_dir: loan_limits

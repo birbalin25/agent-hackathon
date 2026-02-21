@@ -1,0 +1,6 @@
+.databricks
+.vscode
+.venv
+Claude.md
+.DS_Store
+__pycache__
