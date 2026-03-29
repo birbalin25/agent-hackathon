@@ -12,6 +12,11 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install pyyaml --quiet
+# MAGIC %restart_python
+
+# COMMAND ----------
+
 import os
 import yaml
 
@@ -41,7 +46,7 @@ elements_table = config["ingestion"]["silver_layer"]["document_elements_table"]
 aggregated_pages_table = config["ingestion"]["gold_layer"]["aggregated_pages_table"]
 quality_rater_llm = config["ingestion"]["gold_layer"]["page_quality_rater_llm"]
 quality_rater_prompt = config["ingestion"]["gold_layer"]["page_quality_rater_prompt"]
-quality_scored_table = "sec_docs_gold_pages_with_quality_scores"
+quality_scored_table = "docs_gold_pages_with_quality_scores"
 
 print(f"Configuration loaded.")
 print(f"  Input: {catalog}.{schema}.{elements_table}")
@@ -137,12 +142,14 @@ formatted_elements_df = formatted_elements_df.filter(
 
 # COMMAND ----------
 
+display(formatted_elements_df)
+
+# COMMAND ----------
+
 # Aggregate elements by page, ordered by element_id
 # Group by document identifiers + page_id
 aggregated_df = formatted_elements_df.groupBy(
     "file_name",
-    "company_name",
-    "year",
     "document_type",
     "page_id"
 ).agg(
@@ -186,13 +193,13 @@ print(f"Aggregated to {aggregated_df.count()} pages")
 # COMMAND ----------
 
 # Show sample of aggregated pages
-aggregated_df.select(
+display(aggregated_df.select(
     "file_name",
     "page_id",
     "element_count",
     "element_types",
     F.substring("page_content", 1, 500).alias("content_preview")
-).limit(5).show(truncate=False)
+).limit(5))
 
 # COMMAND ----------
 
@@ -264,8 +271,6 @@ result_df.createOrReplaceTempView("aggregated_pages")
 quality_query = f"""
 SELECT
     file_name,
-    company_name,
-    year,
     document_type,
     page_id,
     page_content,

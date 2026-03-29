@@ -16,6 +16,11 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install pyyaml --quiet
+# MAGIC %restart_python
+
+# COMMAND ----------
+
 import os
 import yaml
 
@@ -46,17 +51,17 @@ silver_config = config["ingestion"]["silver_layer"]
 parsed_docs_table = silver_config["parsed_document_table"]
 elements_table = silver_config["document_elements_table"]
 pages_table = silver_config["document_pages_table"]
-image_output_path = silver_config["image_output_path"]
+image_output_path = f"/Volumes/{catalog}/{schema}/{silver_config['image_output_path']}"
+source_volume_path = f"/Volumes/{catalog}/{schema}/{config['ingestion']['source_volume_path']}"
 
-# If image_output_path is empty, default to a volume path
-if not image_output_path:
-    image_output_path = f"/Volumes/{catalog}/{schema}/parsed_doc_images"
 
 print(f"Configuration loaded.")
 print(f"  Bronze: {catalog}.{schema}.{bronze_table}")
 print(f"  Silver parsed docs (intermediate): {catalog}.{schema}.{parsed_docs_table}")
 print(f"  Silver pages: {catalog}.{schema}.{pages_table}")
 print(f"  Silver elements: {catalog}.{schema}.{elements_table}")
+print(f"  image_output_path: {image_output_path}")
+print(f"  source_volume_path: {source_volume_path}")
 
 # COMMAND ----------
 
@@ -96,8 +101,6 @@ parse_query = f"""
 SELECT
     b.file_name,
     b.file_path,
-    b.year,
-    b.company_name,
     b.document_type,
     ai_parse_document(
         content,
@@ -109,7 +112,7 @@ SELECT
     ) AS parsed_doc,
     current_timestamp() AS parsed_at
 FROM bronze_docs b
-JOIN READ_FILES('{f"/Volumes/{catalog}/{schema}/{config['ingestion']['document_volume']}"}', format => 'binaryFile') r
+JOIN READ_FILES('{f"{source_volume_path}"}', format => 'binaryFile') r
 ON b.file_name = regexp_extract(r.path, '[^/]+$', 0)
 """
 
@@ -130,6 +133,11 @@ print(f"Document parsing complete. Written to {parsed_docs_table_path}")
 
 # COMMAND ----------
 
+parsed_docs_df = spark.table(parsed_docs_table_path)
+display(parsed_docs_df.withColumn("parsed_doc", F.col("parsed_doc").cast("string")).limit(1))
+
+# COMMAND ----------
+
 print("Extracting pages from intermediate table...")
 
 # Read from the intermediate parsed documents table
@@ -139,8 +147,6 @@ parsed_docs_df.createOrReplaceTempView("parsed_docs")
 pages_query = """
 SELECT
     file_name,
-    company_name,
-    year,
     document_type,
     page.id::INT AS page_id,
     page.image_uri::STRING AS image_uri,
@@ -170,6 +176,10 @@ print(f"Pages written to {pages_table_path}")
 
 # COMMAND ----------
 
+display(table(pages_table_path))
+
+# COMMAND ----------
+
 print("Extracting elements from intermediate table...")
 
 # Note: parsed_docs temp view already created in previous step from intermediate table
@@ -177,8 +187,6 @@ print("Extracting elements from intermediate table...")
 elements_query = """
 SELECT
     file_name,
-    company_name,
-    year,
     document_type,
     element.id::INT AS element_id,
     element.type::STRING AS element_type,
@@ -212,6 +220,10 @@ print(f"Elements written to {elements_table_path}")
 
 # COMMAND ----------
 
+display(table(elements_table_path))
+
+# COMMAND ----------
+
 # Read silver tables back for summary stats
 result_pages = spark.table(pages_table_path)
 result_elements = spark.table(elements_table_path)
@@ -236,7 +248,3 @@ print("\nElements by Type:")
 element_types = result_elements.groupBy("element_type").count().orderBy(F.desc("count")).collect()
 for row in element_types:
     print(f"  {row['element_type']}: {row['count']}")
-
-# COMMAND ----------
-
-print("\nDocument parsing pipeline complete!")

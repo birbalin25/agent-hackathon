@@ -13,8 +13,14 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install pyyaml --quiet
+# MAGIC %restart_python
+
+# COMMAND ----------
+
 import os
 import yaml
+from pyspark.sql.functions import *
 
 # COMMAND ----------
 
@@ -36,7 +42,8 @@ catalog = config["global"]["catalog"]
 schema = config["global"]["schema"]
 
 # Gold layer config (input)
-quality_scored_table = "sec_docs_gold_pages_with_quality_scores"
+quality_scored_table = "docs_gold_pages_with_quality_scores"
+aggregated_pages_table = config["ingestion"]["gold_layer"]["aggregated_pages_table"]
 
 # Platinum layer config (output)
 platinum_config = config["ingestion"]["platinum_layer"]
@@ -70,15 +77,13 @@ if "DATABRICKS_RUNTIME_VERSION" not in os.environ:
 from pyspark.sql import functions as F
 
 # Read the quality-scored table
-quality_scored_table_path = f"{catalog}.{schema}.{quality_scored_table}"
+# quality_scored_table_path = f"{catalog}.{schema}.{quality_scored_table}" aggregated_pages_table
+quality_scored_table_path = f"{catalog}.{schema}.{aggregated_pages_table}" 
 quality_df = spark.table(quality_scored_table_path)
 
 # Add UUID to each row before any filtering or processing
-quality_df = quality_df.withColumn("chunk_id", F.expr("uuid()"))
+high_quality_df = quality_df.withColumn("chunk_id", F.expr("uuid()"))
 
-total_pages = quality_df.count()
-print(f"Total pages in source table: {total_pages}")
-print(f"Added unique chunk_id (UUID) to each row")
 
 # COMMAND ----------
 
@@ -87,12 +92,12 @@ print(f"Added unique chunk_id (UUID) to each row")
 
 # COMMAND ----------
 
-# Filter for high-quality pages only (quality_score = 1)
-high_quality_df = quality_df.filter(F.col("quality_score") == 1)
+# # Filter for high-quality pages only (quality_score = 1)
+# high_quality_df = quality_df.filter(F.col("quality_score") == 1)
 
-high_quality_count = high_quality_df.count()
+# high_quality_count = high_quality_df.count()
 
-print(f"High-quality pages (score=1): {high_quality_count}")
+# print(f"High-quality pages (score=1): {high_quality_count}")
 
 # COMMAND ----------
 
@@ -108,9 +113,7 @@ print(f"High-quality pages (score=1): {high_quality_count}")
 enriched_df = high_quality_df.withColumn(
     "enriched_content",
     F.concat(
-        F.lit("Company: "), F.col("company_name"),
         F.lit("\nDocument Type: "), F.col("document_type"),
-        F.lit("\nYear: "), F.col("year").cast("string"),
         F.lit("\n\nPage Content:\n"), F.col("page_content")
     )
 )
@@ -128,7 +131,7 @@ if sample:
 
 # COMMAND ----------
 
-print(f"Summarizing {high_quality_count} pages using {summarization_llm}...")
+# print(f"Summarizing {high_quality_count} pages using {summarization_llm}...")
 
 # Create temp view for SQL query
 enriched_df.createOrReplaceTempView("enriched_pages")
@@ -141,15 +144,12 @@ summarization_query = f"""
 SELECT
     chunk_id,
     file_name,
-    company_name,
-    year,
     document_type,
     page_id,
     page_content,
     enriched_content,
     element_count,
     element_types,
-    quality_score,
     ai_query(
         '{summarization_llm}',
         CONCAT('{escaped_prompt}', '\\n\\n', enriched_content)
@@ -167,12 +167,59 @@ summarized_df = spark.sql(summarization_query)
 
 # COMMAND ----------
 
-# Select final columns for the platinum table
+# final_df = summarized_df.selectExpr(
+#     "chunk_id",
+#     "file_name",
+#     "document_type",
+#     "page_id",
+#     "concat(page_content, page_summary) AS page_content_final",
+#     "page_content",
+#     "page_summary",
+#     "element_count",
+#     "element_types",
+#     "summarized_at"
+# )
+
+# platinum_table_path = f"{catalog}.{schema}.{platinum_table}"
+
+# final_df.write \
+#     .mode("overwrite") \
+#     .option("overwriteSchema", "true") \
+#     .saveAsTable(platinum_table_path)
+
+# print(f"Summarized pages written to {platinum_table_path}")
+
+# COMMAND ----------
+
+prompt= """
+
+You are a text processing AI. Your task is to detect and mask all personally identifiable information (PII) in the text. 
+
+Instructions:
+
+1. Only mask the PII types specified below. Other text and text format should remain unchanged.
+2. Replace each detected PII with the mask format specified for that type.
+3. Maintain the original text structure and punctuation.
+
+PII types to mask and their mask format:
+- Names: [[NAME]]
+- Emails: <<mask all except domain.com>>
+- Phone numbers: [[mask all except last 4 digits.Preserve the format]]
+- Social Security Numbers (SSN): <<SSN>>
+- Credit Card Numbers: [all all digits.Preserve the format]
+- Addresses: [ADDRESS]
+
+Output only the text with PII masked. Do not add any explanations.
+
+Text to process:
+
+"""
+
+# COMMAND ----------
+
 final_df = summarized_df.selectExpr(
     "chunk_id",
     "file_name",
-    "company_name",
-    "year",
     "document_type",
     "page_id",
     "concat(page_content, page_summary) AS page_content_final",
@@ -180,8 +227,15 @@ final_df = summarized_df.selectExpr(
     "page_summary",
     "element_count",
     "element_types",
-    "quality_score",
     "summarized_at"
+).withColumn(
+    "page_content_final_masked",
+    expr(f"""
+      ai_query(
+        'databricks-claude-opus-4-6',
+        CONCAT('{prompt}', page_content_final)
+      )
+    """)
 )
 
 platinum_table_path = f"{catalog}.{schema}.{platinum_table}"
@@ -192,6 +246,10 @@ final_df.write \
     .saveAsTable(platinum_table_path)
 
 print(f"Summarized pages written to {platinum_table_path}")
+
+# COMMAND ----------
+
+display(table(platinum_table_path).select("page_content_final","page_content_final_masked"))
 
 # COMMAND ----------
 
@@ -236,7 +294,3 @@ compression_stats = result_df.agg(
 compression_ratio = compression_stats["avg_content_length"] / compression_stats["avg_summary_length"]
 print(f"\nCompression ratio: {compression_ratio:.1f}x")
 print(f"  (Average content: {compression_stats['avg_content_length']:.0f} chars -> Summary: {compression_stats['avg_summary_length']:.0f} chars)")
-
-# COMMAND ----------
-
-print("\nPage summarization pipeline complete!")

@@ -13,6 +13,11 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install pyyaml databricks-vectorsearch --quiet
+# MAGIC %restart_python
+
+# COMMAND ----------
+
 import os
 import yaml
 import time

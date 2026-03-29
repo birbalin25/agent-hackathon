@@ -9,6 +9,12 @@
 
 # COMMAND ----------
 
+# DBTITLE 1,Install pyyaml
+# MAGIC %pip install pyyaml --quiet
+# MAGIC %restart_python
+
+# COMMAND ----------
+
 import os
 import yaml
 
@@ -28,6 +34,7 @@ if IN_DATABRICKS:
     pass
 else:
     # Locally, define display as a wrapper around show()
+    print("in else")
     def display(df, n=20, truncate=True):
         """Local replacement for Databricks display() function."""
         if hasattr(df, 'show'):
@@ -57,17 +64,17 @@ with open(config_path, "r") as f:
 
 catalog = config["global"]["catalog"]
 schema = config["global"]["schema"]
-volume_name = config["ingestion"]["document_volume"]
-entities_table = config["ingestion"]["entities_table"]
+source_volume_path = config["ingestion"]["source_volume_path"]
+# entities_table = config["ingestion"]["entities_table"]
 bronze_table = config["ingestion"]["bronze_layer"]["bronze_table"]
 llm = config["ingestion"]["bronze_layer"]["metadata_extraction_llm"]
 
-volume_path = f"/Volumes/{catalog}/{schema}/{volume_name}"
+source_volume_path = f"/Volumes/{catalog}/{schema}/{source_volume_path}"
 
 print(f"Catalog: {catalog}")
 print(f"Schema: {schema}")
-print(f"Volume path: {volume_path}")
-print(f"Entities table: {catalog}.{schema}.{entities_table}")
+print(f" Source volume path: {source_volume_path}")
+# print(f"Entities table: {catalog}.{schema}.{entities_table}")
 print(f"Bronze table: {catalog}.{schema}.{bronze_table}")
 
 # COMMAND ----------
@@ -81,7 +88,7 @@ from pyspark.sql import functions as F
 
 # List all PDF files in the volume
 files_df = spark.createDataFrame(
-    [(f.name, f.path, f.size) for f in dbutils.fs.ls(volume_path) if f.name.endswith('.pdf')],
+    [(f.name, f.path, f.size) for f in dbutils.fs.ls(source_volume_path) if f.name.endswith('.pdf')],
     ["file_name", "file_path", "file_size"]
 )
 
@@ -95,17 +102,17 @@ display(files_df.limit(10))
 
 # COMMAND ----------
 
-# Get company names from entities table to use as classification labels
-entities_df = spark.table(f"{catalog}.{schema}.{entities_table}")
-display(entities_df)
+# # Get company names from entities table to use as classification labels
+# entities_df = spark.table(f"{catalog}.{schema}.{entities_table}")
+# display(entities_df)
 
-# Collect company names as a list for ai_query classification
-company_labels = [row.company_name for row in entities_df.select("company_name").collect()]
-print(f"Found {len(company_labels)} company labels")
-print(f"Sample labels: {company_labels[:10]}")
+# # Collect company names as a list for ai_query classification
+# company_labels = [row.company_name for row in entities_df.select("company_name").collect()]
+# print(f"Found {len(company_labels)} company labels")
+# print(f"Sample labels: {company_labels[:10]}")
 
-# Format company labels as a comma-separated string for the prompt
-company_labels_str = ", ".join(company_labels)
+# # Format company labels as a comma-separated string for the prompt
+# company_labels_str = ", ".join(company_labels)
 
 # COMMAND ----------
 
@@ -130,14 +137,14 @@ files_df.createOrReplaceTempView("pdf_files")
 # COMMAND ----------
 
 # Document type labels for classification (ai_classify supports 2-20 labels)
-doc_type_labels = "('10k', '8k', '10q', 'Earnings Report')"
+doc_type_labels = "('hr', 'finance', 'research', 'engineering','support')"
 
-# Build the company classification prompt
-company_prompt = f"""Classify the company name from the given filename.
-Return ONLY the company name from this list, with no additional text or explanation:
-{company_labels_str}
+# # Build the company classification prompt
+# doc_type_prompt = f"""Classify the document type from the given filename.
+# Return ONLY the document type from this list, with no additional text or explanation:
+# {doc_type_labels}
 
-Filename: """
+# Filename: """
 
 # COMMAND ----------
 
@@ -147,12 +154,6 @@ SELECT
     file_name,
     file_path,
     file_size,
-    ai_extract(file_name, ARRAY('year')) AS extracted_info,
-    ai_extract(file_name, ARRAY('year')).year AS document_year,
-    ai_query(
-        '{llm}',
-        '{company_prompt}' || file_name
-    ) AS company_name,
     ai_classify(file_name, ARRAY{doc_type_labels}) AS document_type
 FROM pdf_files
 """
@@ -181,8 +182,6 @@ bronze_df = metadata_df.select(
     F.col("file_name"),
     F.col("file_path"),
     F.col("file_size"),
-    F.col("document_year").cast("int").alias("year"),
-    F.col("company_name"),
     F.col("document_type"),
     F.current_timestamp().alias("ingested_at")
 )
@@ -225,16 +224,9 @@ display(result_df.limit(20))
 
 # COMMAND ----------
 
-# Show summary statistics
-print("Documents by Company:")
-display(result_df.groupBy("company_name").count().orderBy(F.desc("count")))
-
-# COMMAND ----------
-
-print("Documents by Year:")
-display(result_df.groupBy("year").count().orderBy("year"))
-
-# COMMAND ----------
-
 print("Documents by Type:")
 display(result_df.groupBy("document_type").count().orderBy(F.desc("count")))
+
+# COMMAND ----------
+
+
